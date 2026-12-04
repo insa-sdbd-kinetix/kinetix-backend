@@ -40,9 +40,7 @@ def _joignable(hote: str, port: int) -> bool:
 
 @app.get("/api/health")
 def health() -> dict:
-    dependances = {
-        nom: _joignable(DONNEES_HOST, port) for nom, port in DEPENDANCES.items()
-    }
+    dependances = {nom: _joignable(DONNEES_HOST, port) for nom, port in DEPENDANCES.items()}
     return {
         "statut": "ok",
         "version": VERSION,
