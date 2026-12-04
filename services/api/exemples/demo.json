@@ -1,0 +1,21 @@
+{
+  "metadata": {
+    "video_id": "demo",
+    "sport": "football",
+    "resolution": [3840, 1906],
+    "fps": 25.0,
+    "pitch_dimensions_m": { "length": 105.0, "width": 68.0 },
+    "note": "Exemple fixe en attendant le contrat definitif (SCRUM-135) et les vrais resultats du pipeline."
+  },
+  "calibration": { "method": "dataset" },
+  "frames": [
+    {
+      "frame_index": 0,
+      "timestamp_s": 0.0,
+      "objects": [
+        { "id": "player_01", "type": "player", "team": "home", "position_m": [30.2, 20.5], "confidence": 0.91, "state": "detected" },
+        { "id": "player_02", "type": "player", "team": "away", "position_m": [60.8, 40.1], "confidence": 0.88, "state": "detected" }
+      ]
+    }
+  ]
+}
