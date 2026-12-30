@@ -1,22 +1,24 @@
-"""API Kinetix, version minimale (SCRUM-136).
-
-Deux routes pour poser le socle :
-- GET /api/health : l'API répond, et dit si elle atteint PostgreSQL, Redis et le stockage S3.
-- GET /api/analyses/{analyse_id} : renvoie un résultat d'exemple (fichier JSON fixe)
-  en attendant que le pipeline vision écrive les vrais résultats.
-"""
+"""API de lecture des résultats Kinetix."""
 
 import json
+import logging
 import os
 import re
 import socket
+from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from .conversion import Resultat, convertir
 
 VERSION = os.getenv("APP_VERSION", "dev")
 DONNEES_HOST = os.getenv("DONNEES_HOST", "")
-EXEMPLES = Path(__file__).resolve().parent.parent / "exemples"
+IDENTIFIANT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 DEPENDANCES = {
     "postgresql": 5432,
@@ -49,11 +51,95 @@ def health() -> dict:
     }
 
 
-@app.get("/api/analyses/{analyse_id}")
-def lire_analyse(analyse_id: str) -> dict:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", analyse_id):
+@lru_cache(maxsize=2)
+def _charger(brut: Path, bilan: Path, versions: tuple[int, int]) -> Resultat:
+    """Les dates de modification invalident le cache dès qu'un fichier change."""
+    date = datetime.fromtimestamp(versions[1] / 1e9).date().isoformat()
+    with brut.open(encoding="utf-8") as source, bilan.open(encoding="utf-8") as analyse:
+        return convertir(brut.stem, json.load(source), json.load(analyse), date)
+
+
+@app.exception_handler(RequestValidationError)
+async def parametres_invalides(request: Request, erreur: RequestValidationError):
+    champ = erreur.errors()[0]["loc"][-1]
+    return JSONResponse(
+        status_code=422, content={"detail": f"Paramètre absent ou invalide : {champ}"}
+    )
+
+
+@lru_cache(maxsize=128)
+def _resume(brut: Path, bilan: Path, versions: tuple[int, int]) -> dict:
+    # Un historique long ne doit pas recharger toutes les positions à chaque visite.
+    return _charger(brut, bilan, versions).analyse
+
+
+def _lire(analyse_id: str, charger):
+    if not IDENTIFIANT.fullmatch(analyse_id):
         raise HTTPException(status_code=400, detail="Identifiant invalide")
-    fichier = EXEMPLES / f"{analyse_id}.json"
-    if not fichier.is_file():
+    dossier = os.getenv("RESULTATS_DIR")
+    if not dossier:
         raise HTTPException(status_code=404, detail="Analyse introuvable")
-    return json.loads(fichier.read_text(encoding="utf-8"))
+    brut = Path(dossier) / f"{analyse_id}.json"
+    bilan = Path(dossier) / f"{analyse_id}.analyse.json"
+    try:
+        return charger(brut, bilan, (brut.stat().st_mtime_ns, bilan.stat().st_mtime_ns))
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Analyse introuvable") from exc
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise HTTPException(500, "Résultat illisible ou incomplet") from exc
+
+
+def resultat(analyse_id: str) -> Resultat:
+    return _lire(analyse_id, _charger)
+
+
+Donnees = Annotated[Resultat, Depends(resultat)]
+Secondes = Annotated[float, Query(ge=0, allow_inf_nan=False)]
+
+
+@app.get("/api/analyses")
+def lister_analyses(
+    sport: str | None = None,
+    etat: str | None = None,
+    limite: Annotated[int | None, Query(ge=1)] = None,
+) -> list[dict]:
+    dossier = os.getenv("RESULTATS_DIR")
+    if not dossier or sport not in (None, "foot") or etat not in (None, "terminee"):
+        return []
+    fichiers = Path(dossier).glob("*.analyse.json")
+    analyses = []
+    for fichier in sorted(fichiers, key=lambda f: f.stat().st_mtime_ns, reverse=True):
+        identifiant = fichier.name.removesuffix(".analyse.json")
+        if not IDENTIFIANT.fullmatch(identifiant):
+            continue
+        try:
+            analyses.append(_lire(identifiant, _resume))
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                logging.warning("Analyse ignorée car illisible : %s", identifiant)
+        if len(analyses) == limite:
+            break
+    return analyses
+
+
+@app.get("/api/analyses/{analyse_id}")
+def lire_analyse(donnees: Donnees) -> dict:
+    return donnees.analyse
+
+
+@app.get("/api/analyses/{analyse_id}/participants")
+def participants(donnees: Donnees) -> dict:
+    return donnees.participants
+
+
+@app.get("/api/analyses/{analyse_id}/evenements")
+def evenements(donnees: Donnees) -> dict:
+    return donnees.evenements
+
+
+@app.get("/api/analyses/{analyse_id}/tracking")
+def tracking(donnees: Donnees, debut: Secondes, fin: Secondes) -> dict:
+    duree = donnees.analyse["duree"]
+    if fin <= debut or fin > debut + 60 or debut >= duree:
+        raise HTTPException(422, "Fenêtre invalide ou supérieure à 60 secondes")
+    return donnees.segment(debut, min(fin, duree))
