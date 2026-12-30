@@ -9,7 +9,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
-COPY exemples ./exemples
 
 ARG VERSION=dev
 ENV APP_VERSION=$VERSION

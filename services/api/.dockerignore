@@ -1,4 +1,6 @@
-tests/
-__pycache__/
-*.pyc
-requirements-dev.txt
+*
+!requirements.txt
+!app/
+app/**/__pycache__/
+app/**/*.pyc
+app/**/*.json
