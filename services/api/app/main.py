@@ -5,9 +5,11 @@ import logging
 import os
 import re
 import socket
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -28,6 +30,10 @@ DEPENDANCES = {
 
 app = FastAPI(title="Kinetix API", version=VERSION)
 
+# lru_cache laisse des requêtes simultanées charger chacune le même fichier : l'écran Tracking
+# en envoie plusieurs à la fois, ce qui multiplierait le temps et la mémoire.
+_chargement = Lock()
+
 
 def _joignable(hote: str, port: int) -> bool:
     """Vrai si un port TCP répond en moins de 2 secondes."""
@@ -42,7 +48,11 @@ def _joignable(hote: str, port: int) -> bool:
 
 @app.get("/api/health")
 def health() -> dict:
-    dependances = {nom: _joignable(DONNEES_HOST, port) for nom, port in DEPENDANCES.items()}
+    # En parallèle : si la VM données ne répond plus, la réponse arrive en 2 s et non en 6 s,
+    # avant le délai de 3 s du HEALTHCHECK Docker.
+    with ThreadPoolExecutor(len(DEPENDANCES)) as executeur:
+        etats = executeur.map(lambda port: _joignable(DONNEES_HOST, port), DEPENDANCES.values())
+        dependances = dict(zip(DEPENDANCES, etats, strict=True))
     return {
         "statut": "ok",
         "version": VERSION,
@@ -82,7 +92,9 @@ def _lire(analyse_id: str, charger):
     brut = Path(dossier) / f"{analyse_id}.json"
     bilan = Path(dossier) / f"{analyse_id}.analyse.json"
     try:
-        return charger(brut, bilan, (brut.stat().st_mtime_ns, bilan.stat().st_mtime_ns))
+        versions = (brut.stat().st_mtime_ns, bilan.stat().st_mtime_ns)
+        with _chargement:
+            return charger(brut, bilan, versions)
     except FileNotFoundError as exc:
         raise HTTPException(404, "Analyse introuvable") from exc
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
