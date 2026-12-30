@@ -1,8 +1,12 @@
 import json
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Barrier
 
 import pytest
+from app import main
 from app.main import app
 from fastapi.testclient import TestClient
 
@@ -15,6 +19,22 @@ def test_health_repond():
     corps = reponse.json()
     assert corps["statut"] == "ok"
     assert set(corps["dependances"]) == {"postgresql", "redis", "stockage_s3"}
+
+
+def test_health_interroge_les_dependances_en_parallele(monkeypatch):
+    # La barrière ne s'ouvre que si les trois essais sont en cours en même temps.
+    barriere = Barrier(3, timeout=5)
+
+    def joignable(hote, port):
+        barriere.wait()
+        return port == 6379
+
+    monkeypatch.setattr(main, "_joignable", joignable)
+    assert client.get("/api/health").json()["dependances"] == {
+        "postgresql": False,
+        "redis": True,
+        "stockage_s3": False,
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -134,6 +154,24 @@ def test_participants_et_invalidation_du_cache(dossier):
     ecrire(dossier, date=1700000001, inverse=False)
     assert client.get(URL + "/participants").json()["joueurs"][0]["equipe"] == "b"
     assert client.get(URL + "/evenements").json()["evenements"][0]["equipe"] == "a"
+
+
+def test_requetes_simultanees_un_seul_chargement(dossier, monkeypatch):
+    ecrire(dossier)
+    appels = []
+
+    def convertir(*args):
+        appels.append(args[0])
+        time.sleep(0.1)
+        return conversion(*args)
+
+    conversion = main.convertir
+    monkeypatch.setattr(main, "convertir", convertir)
+    routes = ["", "/participants", "/evenements", "/tracking?debut=0&fin=0.5"]
+    with ThreadPoolExecutor(4) as executeur:
+        reponses = list(executeur.map(lambda route: client.get(URL + route), routes))
+    assert [r.status_code for r in reponses] == [200] * 4
+    assert appels == ["essai"]
 
 
 def test_journal(dossier):
