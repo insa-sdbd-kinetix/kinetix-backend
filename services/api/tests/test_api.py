@@ -314,3 +314,155 @@ def test_analyse_inconnue(route):
 
 def test_identifiant_invalide():
     assert client.get("/api/analyses/a.b").status_code == 400
+
+
+JOUEUR = URL + "/joueurs/player_1"
+TRAJET = JOUEUR + "/trajectoire"
+
+
+def test_statistiques_vision(dossier):
+    ecrire(dossier)
+    fichier = dossier / "essai.analyse.json"
+    bilan = json.loads(fichier.read_text())
+    bilan["teams"]["away"].update(
+        goals=1,
+        shots=4,
+        passes=12,
+        pass_accuracy=0.75,
+        possession=0.42,
+        balls_recovered=5,
+        distance_m=1500,
+        progressive_passes=9,
+        ball_territory={},
+    )
+    bilan["teams"]["home"].update(goals=0, distance_m=750, possession=None)
+    bilan["players"][0].update(
+        distance_m=1234,
+        distance_per_min_m=150,
+        top_speed_ms=11,
+        touches=15,
+        passes=10,
+        passes_completed=7,
+        pass_accuracy=0.7,
+        shots=2,
+        goals=1,
+        average_position_m=[52.5, 34],
+    )
+    fichier.write_text(json.dumps(bilan))
+    match = client.get(URL + "/statistiques").json()
+    assert match["score"]["texte"] == "1 – 0"
+    assert match["score"]["derniereMiseAJour"] == {"t": 0.6, "libelle": "But"}
+    assert match["nombreEvenements"] == 4
+    assert match["typesEvenements"] == client.get(URL + "/evenements").json()["types"]
+    assert match["equipes"]["a"] == {
+        "buts": 1,
+        "tirs": 4,
+        "passes": 12,
+        "tauxPassesReussies": 0.75,
+        "recuperations": 5,
+        "possession": 42,
+        "zonesPossession": None,
+        "tirsCadres": None,
+        "tirsContres": None,
+        "passesCles": None,
+        "recuperationsParTiers": None,
+        "entreesSurface": None,
+    }
+    assert match["equipes"]["b"]["possession"] is None
+    physique = match["physique"]
+    assert physique["distanceTotaleKm"] == 2.25
+    assert physique["plusRapide"] == {"joueurId": "player_1", "kmh": 39.6}
+    assert physique["equipes"]["a"]["vitesseMoyenneKmh"] == 9
+    stats = client.get(JOUEUR + "/statistiques").json()
+    assert stats["touches"] == 15
+    assert stats["physique"]["distanceKm"] == 1.234
+    assert stats["physique"]["vitesseMaxT"] is None
+    assert stats["specifique"] == {
+        "sport": "foot",
+        "passesTentees": 10,
+        "passesReussies": 7,
+        "tauxPassesReussies": 0.7,
+        "passesCles": None,
+        "tirs": 2,
+        "tirsCadres": None,
+        "buts": 1,
+        "duelsAeriens": None,
+    }
+    # La passe à 0,2 s n'est attribuée à aucun joueur.
+    assert [e["t"] for e in stats["evenements"]] == [0.6]
+    assert stats["carteChaleur"]["positionMoyenne"] == {"x": 80, "y": 45}
+
+
+def preparer_trajet(dossier, positions):
+    ecrire(dossier)
+    source = dossier / "essai.json"
+    brut = json.loads(source.read_text())
+    brut["metadata"]["pitch_dimensions_m"] = {"length": 144, "width": 78}
+    brut["frames"] = [
+        {
+            "frame_index": i,
+            "timestamp_s": i / 5,
+            "objects": [{"type": "player", "id": "player_1", "position_m": p}],
+        }
+        for i, p in enumerate(positions)
+    ]
+    source.write_text(json.dumps(brut))
+    fichier = dossier / "essai.analyse.json"
+    bilan = json.loads(fichier.read_text())
+    bilan["metadata"]["duration_s"] = (len(positions) - 1) / 5
+    bilan["players"].pop(0)
+    bilan["events"] = []
+    fichier.write_text(json.dumps(bilan))
+
+
+def test_joueur_hors_bilan_et_carte(dossier):
+    preparer_trajet(dossier, [[-20, -20], None, [72, 39], [200, 120]])
+    stats = client.get(JOUEUR + "/statistiques").json()
+    assert stats["touches"] is None and stats["specifique"]["buts"] is None
+    assert all(v is None for v in stats["physique"].values())
+    carte = stats["carteChaleur"]
+    assert (carte["colonnes"], carte["lignes"]) == (16, 9)
+    assert len(carte["cellules"]) == 144
+    assert sum(carte["cellules"]) == 3
+    assert [carte["cellules"][i] for i in (0, 72, 143)] == [1, 1, 1]
+    assert carte["positionMoyenne"] == {"x": 92, "y": 157 / 3}
+    autre = client.get(URL + "/joueurs/player_2/statistiques").json()
+    assert autre["carteChaleur"] is None
+    trajet = client.get(TRAJET + "?debut=0&fin=0.6").json()
+    assert trajet["points"] == [[-12, -14], None, [80, 45], [208, 126]]
+    assert trajet["distanceM"] is None
+
+
+@pytest.mark.parametrize("route", ["statistiques", "trajectoire?debut=0&fin=0.4"])
+def test_joueur_inconnu(dossier, route):
+    ecrire(dossier)
+    assert client.get(URL + "/joueurs/inconnu/" + route).status_code == 404
+
+
+def test_lissage_sur_extrait_et_trou_court(dossier):
+    positions = [[i, 0] for i in range(16)]
+    positions[7] = None
+    preparer_trajet(dossier, positions)
+    complet = client.get(TRAJET + "?debut=0&fin=3").json()
+    assert complet["points"][7] is None
+    assert complet["distanceM"] == pytest.approx(11)
+    gauche = client.get(TRAJET + "?debut=0&fin=1.35").json()
+    droite = client.get(TRAJET + "?debut=1.35&fin=3").json()
+    assert gauche["points"][-1] is droite["points"][0] is None
+    assert gauche["distanceM"] == pytest.approx(4.75)
+    assert gauche["distanceM"] + droite["distanceM"] == pytest.approx(11)
+
+
+@pytest.mark.parametrize("trou", [True, False])
+def test_coupure_trou_long_ou_saut(dossier, trou):
+    positions = [[0, 0]] * 10 + ([None, None] if trou else []) + [[6 if trou else 50, 0]] * 10
+    preparer_trajet(dossier, positions)
+    fin = (len(positions) - 1) / 5
+    assert client.get(TRAJET + f"?debut=0&fin={fin}").json()["distanceM"] == 0
+
+
+def test_limites_trajectoire(dossier):
+    preparer_trajet(dossier, [[0, 0]] * 606)
+    assert len(client.get(TRAJET + "?debut=1&fin=121").json()["points"]) == 601
+    for params in ("-1&fin=1", "0&fin=120.1", "1&fin=1", "2&fin=122", "0", "nan&fin=4"):
+        assert client.get(TRAJET + "?debut=" + params).status_code == 422
