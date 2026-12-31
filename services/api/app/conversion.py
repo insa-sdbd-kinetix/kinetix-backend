@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import pairwise
@@ -129,12 +130,11 @@ class Resultat:
         }
 
 
-def convertir(identifiant: str, brut: dict, bilan: dict, date: str) -> Resultat:
-    meta = brut["metadata"]
+def convertir(
+    identifiant: str, meta: dict, frames: Iterable[dict], bilan: dict, date: str
+) -> Resultat:
     if meta["sport"] not in ("football", "foot"):
         raise ValueError("Sport non pris en charge")
-    frames = brut["frames"]
-    debut = frames[0]["timestamp_s"]
     dimensions = meta["pitch_dimensions_m"]
     mx, my = dimensions["length"] / 144, dimensions["width"] / 78
     if not all(isfinite(v) and v > 0 for v in (mx, my, meta["fps"])):
@@ -145,6 +145,8 @@ def convertir(identifiant: str, brut: dict, bilan: dict, date: str) -> Resultat:
     positions = []
     presences = Counter()
     for frame in frames:
+        if not positions:
+            debut = frame["timestamp_s"]
         temps[frame["frame_index"]] = round(frame["timestamp_s"] - debut, 9)
         points = {}
         for objet in frame["objects"]:
@@ -158,7 +160,11 @@ def convertir(identifiant: str, brut: dict, bilan: dict, date: str) -> Resultat:
         presences.update(points.keys())
 
     instants = list(temps.values())
-    if len(instants) != len(frames) or any(b <= a for a, b in pairwise(instants)):
+    if (
+        not instants
+        or len(instants) != len(positions)
+        or any(b <= a for a, b in pairwise(instants))
+    ):
         raise ValueError("Images non ordonnées")
     # Le bilan arrondit duration_s au dixième, parfois avant la dernière image.
     duree = bilan["metadata"].get("duration_s")
@@ -189,7 +195,7 @@ def convertir(identifiant: str, brut: dict, bilan: dict, date: str) -> Resultat:
                 "nom": j["id"],
                 "poste": "Poste inconnu",
                 "equipe": correspondance[j["team"]],
-                "confiance": round(100 * presences[j["id"]] / len(frames), 1),
+                "confiance": round(100 * presences[j["id"]] / len(positions), 1),
             }
             for j in bilan["players"]
         ],
