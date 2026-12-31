@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Annotated
 
+import ijson
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -65,8 +66,14 @@ def health() -> dict:
 def _charger(brut: Path, bilan: Path, versions: tuple[int, int]) -> Resultat:
     """Les dates de modification invalident le cache dès qu'un fichier change."""
     date = datetime.fromtimestamp(versions[1] / 1e9).date().isoformat()
-    with brut.open(encoding="utf-8") as source, bilan.open(encoding="utf-8") as analyse:
-        return convertir(brut.stem, json.load(source), json.load(analyse), date)
+    with brut.open("rb") as source, bilan.open(encoding="utf-8") as analyse:
+        # Les métadonnées peuvent aussi se trouver après les images.
+        meta = next(ijson.items(source, "metadata", use_float=True), None)
+        if not isinstance(meta, dict):
+            raise ValueError("Métadonnées absentes ou invalides")
+        source.seek(0)
+        frames = ijson.items(source, "frames.item", use_float=True)
+        return convertir(brut.stem, meta, frames, json.load(analyse), date)
 
 
 @app.exception_handler(RequestValidationError)
@@ -97,7 +104,15 @@ def _lire(analyse_id: str, charger):
             return charger(brut, bilan, versions)
     except FileNotFoundError as exc:
         raise HTTPException(404, "Analyse introuvable") from exc
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+        ijson.JSONError,
+    ) as exc:
         raise HTTPException(500, "Résultat illisible ou incomplet") from exc
 
 

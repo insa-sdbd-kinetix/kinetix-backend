@@ -3,7 +3,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 from app import main
@@ -172,6 +172,55 @@ def test_requetes_simultanees_un_seul_chargement(dossier, monkeypatch):
         reponses = list(executeur.map(lambda route: client.get(URL + route), routes))
     assert [r.status_code for r in reponses] == [200] * 4
     assert appels == ["essai"]
+
+
+def test_health_pendant_la_lecture_des_images(dossier, monkeypatch):
+    ecrire(dossier)
+    debut, reprise = Event(), Event()
+    conversion = main.convertir
+
+    def convertir(identifiant, meta, frames, bilan, date):
+        assert iter(frames) is frames
+        debut.set()
+        assert reprise.wait(5)
+        return conversion(identifiant, meta, frames, bilan, date)
+
+    monkeypatch.setattr(main, "convertir", convertir)
+    attendu = client.get("/api/health").json()
+    with ThreadPoolExecutor(2) as executeur:
+        chargement = executeur.submit(client.get, URL)
+        try:
+            assert debut.wait(5)
+            health = executeur.submit(client.get, "/api/health").result(timeout=3)
+            assert health.status_code == 200
+            assert health.json() == attendu
+        finally:
+            reprise.set()
+        assert chargement.result().status_code == 200
+
+
+def test_metadonnees_apres_les_images(dossier):
+    ecrire(dossier)
+    source = dossier / "essai.json"
+    brut = json.loads(source.read_text())
+    source.write_text(json.dumps({"frames": brut["frames"], "metadata": brut["metadata"]}))
+    assert client.get(URL).json()["titre"] == "Extrait fictif"
+    assert client.get(URL + "/participants").json()["joueurs"][0]["confiance"] == 75
+
+
+@pytest.mark.parametrize("erreur", ["vide", "doublon", "tronque"])
+def test_images_invalides(dossier, erreur):
+    ecrire(dossier)
+    source = dossier / "essai.json"
+    brut = json.loads(source.read_text())
+    if erreur == "vide":
+        brut["frames"] = []
+    elif erreur == "doublon":
+        brut["frames"][1]["frame_index"] = brut["frames"][0]["frame_index"]
+    contenu = json.dumps(brut)
+    source.write_text(contenu[:-1] if erreur == "tronque" else contenu)
+    assert client.get(URL).status_code == 500
+    assert client.get("/api/analyses").json() == []
 
 
 def test_journal(dossier):
