@@ -17,7 +17,9 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from . import statistiques
 from .conversion import Resultat, convertir
+from .trajectoires import trajectoire as trajet
 
 VERSION = os.getenv("APP_VERSION", "dev")
 DONNEES_HOST = os.getenv("DONNEES_HOST", "")
@@ -170,3 +172,29 @@ def tracking(donnees: Donnees, debut: Secondes, fin: Secondes) -> dict:
     if fin <= debut or fin > debut + 60 or debut >= duree:
         raise HTTPException(422, "Fenêtre invalide ou supérieure à 60 secondes")
     return donnees.segment(debut, min(fin, duree))
+
+
+@app.get("/api/analyses/{analyse_id}/statistiques")
+def statistiques_match(donnees: Donnees) -> dict:
+    return statistiques.match(donnees)
+
+
+def joueur_connu(donnees: Donnees, joueurId: str) -> str:
+    if joueurId not in donnees.joueurs_connus:
+        raise HTTPException(404, "Joueur introuvable")
+    return joueurId
+
+
+Joueur = Annotated[str, Depends(joueur_connu)]
+
+
+@app.get("/api/analyses/{analyse_id}/joueurs/{joueurId}/statistiques")
+def statistiques_joueur(donnees: Donnees, joueur: Joueur) -> dict:
+    return statistiques.joueur(donnees, joueur)
+
+
+@app.get("/api/analyses/{analyse_id}/joueurs/{joueurId}/trajectoire")
+def trajectoire(donnees: Donnees, joueur: Joueur, debut: Secondes, fin: Secondes) -> dict:
+    if fin <= debut or fin > debut + 120 or fin > donnees.analyse["duree"]:
+        raise HTTPException(422, "Fenêtre invalide, hors extrait ou supérieure à 120 secondes")
+    return trajet(donnees, joueur, debut, fin)

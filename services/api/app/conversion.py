@@ -90,6 +90,9 @@ class Resultat:
     evenements: dict
     instants: list[float]
     positions: list[dict[str, Point]]
+    bilans_equipes: dict[str, dict]
+    bilans_joueurs: dict[str, dict]
+    joueurs_connus: set[str]
 
     def image(self, t, ids):
         i = bisect_right(self.instants, t) - 1
@@ -144,12 +147,15 @@ def convertir(
     temps = {}
     positions = []
     presences = Counter()
+    joueurs_connus = set()
     for frame in frames:
         if not positions:
             debut = frame["timestamp_s"]
         temps[frame["frame_index"]] = round(frame["timestamp_s"] - debut, 9)
         points = {}
         for objet in frame["objects"]:
+            if objet["type"] == "player" and "id" in objet:
+                joueurs_connus.add(objet["id"])
             if objet["type"] not in ("player", "ball") or objet.get("position_m") is None:
                 continue
             x, y = objet["position_m"]
@@ -201,4 +207,17 @@ def convertir(
         ],
     }
     evenements = journal(identifiant, bilan["events"], temps, debut, correspondance, equipes)
-    return Resultat(analyse, participants, evenements, instants, positions)
+    bilans_equipes = {correspondance[n]: stats for n, stats in bilan["teams"].items()}
+    bilans_joueurs = {j["id"]: j for j in bilan["players"]}
+    joueurs_connus.update(bilans_joueurs)
+    joueurs_connus.update(e["player"] for e in bilan["events"] if e.get("player"))
+    return Resultat(
+        analyse,
+        participants,
+        evenements,
+        instants,
+        positions,
+        bilans_equipes,
+        bilans_joueurs,
+        joueurs_connus,
+    )
