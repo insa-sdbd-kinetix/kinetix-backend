@@ -13,7 +13,9 @@ COPY app ./app
 ARG VERSION=dev
 ENV APP_VERSION=$VERSION
 
-RUN useradd --create-home kinetix
+ENV EXPORTS_DIR=/exports
+ENV TZ=Europe/Paris
+RUN useradd --create-home kinetix && install -d -o kinetix -g kinetix /exports
 USER kinetix
 
 EXPOSE 8000

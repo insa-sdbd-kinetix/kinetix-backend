@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import statistiques
+from . import exports, statistiques
 from .conversion import Resultat, convertir
 from .trajectoires import trajectoire as trajet
 
@@ -31,7 +31,8 @@ DEPENDANCES = {
     "stockage_s3": 8333,
 }
 
-app = FastAPI(title="Kinetix API", version=VERSION)
+app = FastAPI(title="Kinetix API", version=VERSION, lifespan=exports.duree_de_vie)
+app.include_router(exports.routes)
 
 # lru_cache laisse des requêtes simultanées charger chacune le même fichier : l'écran Tracking
 # en envoie plusieurs à la fois, ce qui multiplierait le temps et la mémoire.
@@ -64,8 +65,13 @@ def health() -> dict:
     }
 
 
+def versions_sources(brut: Path, bilan: Path):
+    a, b = brut.stat(), bilan.stat()
+    return a.st_mtime_ns, b.st_mtime_ns, a.st_size, b.st_size, a.st_ino, b.st_ino
+
+
 @lru_cache(maxsize=2)
-def _charger(brut: Path, bilan: Path, versions: tuple[int, int]) -> Resultat:
+def _charger(brut: Path, bilan: Path, versions: tuple[int, ...]) -> Resultat:
     """Les dates de modification invalident le cache dès qu'un fichier change."""
     date = datetime.fromtimestamp(versions[1] / 1e9).date().isoformat()
     with brut.open("rb") as source, bilan.open(encoding="utf-8") as analyse:
@@ -87,7 +93,7 @@ async def parametres_invalides(request: Request, erreur: RequestValidationError)
 
 
 @lru_cache(maxsize=128)
-def _resume(brut: Path, bilan: Path, versions: tuple[int, int]) -> dict:
+def _resume(brut: Path, bilan: Path, versions: tuple[int, ...]) -> dict:
     # Un historique long ne doit pas recharger toutes les positions à chaque visite.
     return _charger(brut, bilan, versions).analyse
 
@@ -100,10 +106,14 @@ def _lire(analyse_id: str, charger):
         raise HTTPException(status_code=404, detail="Analyse introuvable")
     brut = Path(dossier) / f"{analyse_id}.json"
     bilan = Path(dossier) / f"{analyse_id}.analyse.json"
+    return lire_paire(brut, bilan, charger)[0]
+
+
+def lire_paire(brut, bilan, charger):
     try:
-        versions = (brut.stat().st_mtime_ns, bilan.stat().st_mtime_ns)
+        versions = versions_sources(brut, bilan)
         with _chargement:
-            return charger(brut, bilan, versions)
+            return charger(brut, bilan, versions), versions
     except FileNotFoundError as exc:
         raise HTTPException(404, "Analyse introuvable") from exc
     except (
