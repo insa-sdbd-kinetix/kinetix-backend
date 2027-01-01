@@ -93,6 +93,7 @@ class Resultat:
     bilans_equipes: dict[str, dict]
     bilans_joueurs: dict[str, dict]
     joueurs_connus: set[str]
+    fps: float
 
     def image(self, t, ids):
         i = bisect_right(self.instants, t) - 1
@@ -220,4 +221,5 @@ def convertir(
         bilans_equipes,
         bilans_joueurs,
         joueurs_connus,
+        meta["fps"],
     )

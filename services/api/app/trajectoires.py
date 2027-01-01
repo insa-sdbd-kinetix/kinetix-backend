@@ -80,7 +80,8 @@ def centre(fenetre):
     return sum(p[0] for p in fenetre) / 5, sum(p[1] for p in fenetre) / 5
 
 
-def distance(r, joueur, debut, fin):
+def distances_cumulees(r, joueur, debut, instants):
+    """Un seul lissage par joueur, même pour un export de tout l'extrait."""
     echelle = r.participants["metresParUnite"]
     metres = [
         None if p is None else ((p[0] - 8) * echelle["x"], (p[1] - 6) * echelle["y"])
@@ -88,15 +89,21 @@ def distance(r, joueur, debut, fin):
     ]
     # La grille est ancrée à zéro. Seules les longueurs sont découpées aux bornes.
     total = None
-    precedent = None
-    for i, point in lisser(metres):
-        if precedent is not None:
-            j, avant = precedent
-            fraction = min(i, fin * 5) - max(j, debut * 5)
-            if i == j + 1 and fraction > 0:
-                total = (total or 0) + dist(avant, point) * fraction
-        precedent = i, point
-    return total
+    lisses = dict(lisser(metres))
+    gauche = debut * 5
+    for t in instants:
+        droite = t * 5
+        while gauche < droite:
+            j = floor(gauche)
+            borne = min(j + 1, droite)
+            if j in lisses and j + 1 in lisses:
+                total = (total or 0) + dist(lisses[j], lisses[j + 1]) * (borne - gauche)
+            gauche = borne
+        yield total
+
+
+def distance(r, joueur, debut, fin):
+    return next(distances_cumulees(r, joueur, debut, [fin]))
 
 
 def trajectoire(r, joueur, debut, fin):
